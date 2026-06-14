@@ -1,8 +1,6 @@
 (function () {
   "use strict";
 
-  const BTN_FLAG = "data-quickblock-injected";
-
   // ---- 选择器集中配置：X 改版时优先改这里 ----
   const SEL = {
     tweet: 'article[data-testid="tweet"]',
@@ -19,20 +17,18 @@
   // ---- 图标 SVG：circle-slash（禁止/拉黑），用 currentColor 控色 ----
   const BLOCK_ICON =
     '<svg viewBox="0 0 24 24" width="18.75" height="18.75" aria-hidden="true" ' +
-    'style="fill:none;stroke:currentColor;stroke-width:2;">' +
+    'style="fill:none;stroke:currentColor;stroke-width:2;pointer-events:none;">' +
     '<circle cx="12" cy="12" r="9.25"></circle>' +
     '<line x1="5.4" y1="5.4" x2="18.6" y2="18.6"></line>' +
     "</svg>";
 
-  // 给单条推文注入按钮
+  // 给单条推文注入按钮（不在按钮上挂监听器——交给 document 委托，避免 React 重渲染丢事件）
   function injectButton(tweet) {
     try {
-      if (tweet.getAttribute(BTN_FLAG)) return;
-
       const caret = tweet.querySelector(SEL.caret);
       if (!caret || !caret.parentElement) return;
-
-      tweet.setAttribute(BTN_FLAG, "1");
+      // 该 caret 旁已有我们的按钮就跳过（不依赖一次性 flag，React 抽走按钮后可自动补回）
+      if (caret.parentElement.querySelector(":scope > .quickblock-btn")) return;
 
       const btn = document.createElement("div");
       btn.setAttribute("role", "button");
@@ -42,16 +38,6 @@
       btn.className = "quickblock-btn";
       btn.innerHTML = BLOCK_ICON;
 
-      const onActivate = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        blockUser(tweet, caret);
-      };
-      btn.addEventListener("click", onActivate);
-      btn.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") onActivate(e);
-      });
-
       // 插到 caret 前面
       caret.parentElement.insertBefore(btn, caret);
     } catch (err) {
@@ -59,8 +45,37 @@
     }
   }
 
+  // ---- 事件委托：监听器只挂一次，永不丢失；点击时即时查找 caret ----
+  document.addEventListener(
+    "click",
+    (e) => {
+      const btn = e.target.closest && e.target.closest(".quickblock-btn");
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const tweet = btn.closest(SEL.tweet);
+      const caret = tweet && tweet.querySelector(SEL.caret); // 每次都重新取，避免缓存失效
+      if (!caret) {
+        log("点击时未找到 caret，可能 X 改版");
+        return;
+      }
+      blockUser(caret);
+    },
+    true // 捕获阶段，先于 X 自己的处理
+  );
+  // 键盘可达性：Enter / 空格
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const btn = e.target.closest && e.target.closest(".quickblock-btn");
+    if (!btn) return;
+    e.preventDefault();
+    const tweet = btn.closest(SEL.tweet);
+    const caret = tweet && tweet.querySelector(SEL.caret);
+    if (caret) blockUser(caret);
+  });
+
   // 执行拉黑流程：点 caret 打开菜单 -> 点「屏蔽」-> 确认
-  function blockUser(tweet, caret) {
+  function blockUser(caret) {
     try {
       caret.click(); // 打开下拉菜单
 
@@ -71,7 +86,7 @@
           ),
         (blockItem) => {
           blockItem.click();
-          // 保留原生二次确认弹窗，不自动跳过
+          // 保留原生二次确认弹窗
           waitFor(
             () => document.querySelector(SEL.confirm),
             (confirmBtn) => confirmBtn.click(),
@@ -146,8 +161,16 @@
 
   injectStyle();
 
-  // 监听动态加载的推文
-  const observer = new MutationObserver(scan);
+  // 监听动态加载的推文（用 rAF 合并高频变更，减少重复扫描）
+  let pending = false;
+  const observer = new MutationObserver(() => {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      scan();
+    });
+  });
   observer.observe(document.body, { childList: true, subtree: true });
   scan();
 })();
